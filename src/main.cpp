@@ -5,9 +5,9 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
-#include <esp_now.h>
 #include <BlynkSimpleEsp32.h>
 #include <DHT.h>
+#include <TinyGPS++.h>
 
 /*
  * Configuration
@@ -15,9 +15,12 @@
 
 const char *SSID_NAME = "YOUR_WIFI_NAME";
 const char *SSID_PASSWORD = "YOUR_WIFI_PASSWORD";
+const char *ALERT_PHONE_NUMBER = "+639xxxxxxxxx";
 
-const int GAS_THRESHOLD = 500;
-const float TEMP_THRESHOLD = 60.0f;
+const int GAS_ON_THRESHOLD = 500;
+const int GAS_OFF_THRESHOLD = 400;
+const float TEMP_ON_THRESHOLD = 60.0f;
+const float TEMP_OFF_THRESHOLD = 55.0f;
 
 enum AlarmState : uint8_t
 {
@@ -54,23 +57,15 @@ const uint8_t LED_YELLOW = 19;
 const uint8_t LED_GREEN = 21;
 const uint8_t BUZZER_PIN = 22;
 
-// Set to true for common-anode/active-low traffic light modules.
-const bool LED_ACTIVE_LOW = true;
-
-// Receiver ESP32 MAC (the board that has GPS + SIM800L)
-// Example: {0x24, 0x6F, 0x28, 0xAA, 0xBB, 0xCC}
-uint8_t SMS_NODE_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-
-struct __attribute__((packed)) AlertSignalPacket
-{
-  uint8_t packetType; // 1 = alert packet
-  uint8_t alarmState;
-  uint8_t flameDetected;
-  uint8_t gasDetected;
-  uint16_t gasSensorValue;
-  float temperature; // -127 if invalid
-  float humidity;    // -1 if invalid
-};
+// ESP32 30-pin DevKit UART mapping:
+// GPS   (NEO-6M): TX -> GPIO13 (ESP RX1), RX -> GPIO14 (ESP TX1)
+// SIM800L v2:     TX -> GPIO16 (ESP RX2), RX -> GPIO17 (ESP TX2)
+const uint8_t GPS_RX_PIN = 13;
+const uint8_t GPS_TX_PIN = 14;
+const uint8_t SIM800_RX_PIN = 16;
+const uint8_t SIM800_TX_PIN = 17;
+const uint32_t GPS_BAUD = 9600;
+const uint32_t SIM800_BAUD = 9600;
 
 /*
  * Globals
@@ -78,9 +73,13 @@ struct __attribute__((packed)) AlertSignalPacket
 
 DHT dht(DHT_PIN, DHT_TYPE);
 BlynkTimer blynkTimer;
+TinyGPSPlus gps;
+HardwareSerial gpsSerial(1);
+HardwareSerial sim800Serial(2);
 
 int flameDetected = 0;
 int gasDetected = 0;
+int tempDetected = 0;
 int gasSensorValue = 0;
 float temperature = NAN;
 float humidity = NAN;
@@ -90,7 +89,14 @@ const int FLAME_ON_THRESHOLD = 3;
 const int FLAME_OFF_THRESHOLD = 10;
 
 AlarmState currentState = STATE_NORMAL;
-bool alertSentForState = false;
+AlarmState buzzerState = STATE_NORMAL;
+volatile AlarmState pendingAlertState = STATE_NORMAL;
+volatile bool smsBusy = false;
+bool sim800Ready = false;
+unsigned long lastSmsMs = 0;
+SemaphoreHandle_t smsSemaphore = nullptr;
+bool buzzerHoldActive = false;
+unsigned long buzzerHoldUntilMs = 0;
 
 unsigned long lastDhtReadMs = 0;
 const unsigned long DHT_INTERVAL_MS = 3000;
@@ -98,13 +104,12 @@ const uint8_t DHT_READ_RETRIES = 3;
 uint8_t dhtFailCount = 0;
 
 unsigned long lastBuzzerToggleMs = 0;
-unsigned long lastLowFlashMs = 0;
 bool buzzerOn = false;
-bool lowFlashPhase = false;
-const unsigned long ALERT_BEEP_INTERVAL_MS = 1000; // one beep every 1 second
-const unsigned long ALERT_BEEP_ON_MS = 200;        // buzzer ON pulse length
-
-bool espNowReady = false;
+const unsigned long GAS_BEEP_INTERVAL_MS = 1000;    // gas alert: beep every 1 second
+const unsigned long TEMP_BEEP_INTERVAL_MS = 3000;   // temp alert: beep every 3 seconds
+const unsigned long ALERT_BEEP_ON_MS = 200;         // buzzer ON pulse length
+const unsigned long BUZZER_HOLD_MS = 10000;         // hold buzzer pattern for 10 seconds
+const unsigned long SMS_REPEAT_INTERVAL_MS = 60000; // repeat SMS every 60 seconds while alarm active
 
 /*
  * Function declarations
@@ -112,13 +117,23 @@ bool espNowReady = false;
 
 void readSensors();
 void updateDHT();
+void updateGPS();
 AlarmState computeAlarmState();
 void onStateChanged(AlarmState newState);
+void updateBuzzerHold(unsigned long now);
+void primeBuzzerForState(AlarmState state, unsigned long now);
+void applyBuzzerForState(AlarmState state, unsigned long now);
 void applyOutputs(AlarmState state);
-void updatePeriodicBuzzer(unsigned long now);
-bool initEspNow();
-void onEspNowSend(const uint8_t *macAddr, esp_now_send_status_t status);
-void sendAlertSignal(AlarmState state);
+void updatePeriodicBuzzer(unsigned long now, unsigned long intervalMs);
+void initGpsUart();
+bool waitForSim800(const char *expected, uint32_t timeoutMs, const char *altExpected = nullptr);
+bool sendSim800Command(const char *command, const char *expected, uint32_t timeoutMs);
+bool initSim800();
+const char *alarmStateLabel(AlarmState state);
+String buildLocationText();
+bool sendSMS(const String &phone, const String &message);
+void queueAlertSms(AlarmState state);
+void smsTask(void *param);
 void sendToBlynk();
 void setLEDs(bool red, bool yellow, bool green);
 
@@ -142,6 +157,12 @@ void setup()
   dht.begin();
   delay(1000); // DHT11 startup settle time
 
+  initGpsUart();
+  sim800Ready = initSim800();
+
+  smsSemaphore = xSemaphoreCreateBinary();
+  xTaskCreatePinnedToCore(smsTask, "smsTask", 4096, nullptr, 1, nullptr, 0);
+
   WiFi.mode(WIFI_STA);
   WiFi.begin(SSID_NAME, SSID_PASSWORD);
 
@@ -159,17 +180,19 @@ void setup()
     blynkTimer.setInterval(2000L, sendToBlynk);
   }
 
-  espNowReady = initEspNow();
-
   setLEDs(true, true, true);
+  buzzerOn = true;
   digitalWrite(BUZZER_PIN, HIGH);
   delay(1500);
   setLEDs(false, false, true);
+  buzzerOn = false;
   digitalWrite(BUZZER_PIN, LOW);
 }
 
 void loop()
 {
+  updateGPS();
+
   if (WiFi.status() == WL_CONNECTED)
   {
     Blynk.run();
@@ -184,13 +207,15 @@ void loop()
     onStateChanged(newState);
   }
 
-  applyOutputs(currentState);
-
-  if (currentState != STATE_NORMAL && !alertSentForState)
+  // Repeat SMS every 60s while alarm is active.
+  if (currentState != STATE_NORMAL && !smsBusy &&
+      (millis() - lastSmsMs >= SMS_REPEAT_INTERVAL_MS))
   {
-    sendAlertSignal(currentState);
-    alertSentForState = true;
+    queueAlertSms(currentState);
   }
+
+  updateBuzzerHold(millis());
+  applyOutputs(currentState);
 
   delay(10);
 }
@@ -217,7 +242,10 @@ void readSensors()
     flameDetected = 0;
 
   gasSensorValue = analogRead(MQ6_AO);
-  gasDetected = (gasSensorValue >= GAS_THRESHOLD) ? 1 : 0;
+  if (gasSensorValue >= GAS_ON_THRESHOLD)
+    gasDetected = 1;
+  else if (gasSensorValue <= GAS_OFF_THRESHOLD)
+    gasDetected = 0;
 
   updateDHT();
 }
@@ -248,7 +276,13 @@ void updateDHT()
   bool validH = !isnan(h);
 
   if (validT)
+  {
     temperature = t;
+    if (temperature >= TEMP_ON_THRESHOLD)
+      tempDetected = 1;
+    else if (temperature <= TEMP_OFF_THRESHOLD)
+      tempDetected = 0;
+  }
   if (validH)
     humidity = h;
 
@@ -273,13 +307,24 @@ void updateDHT()
 
 AlarmState computeAlarmState()
 {
-  if (flameDetected == 1)
+  bool flameActive = (flameDetected == 1);
+  bool gasActive = (gasDetected == 1);
+  bool tempActive = (tempDetected == 1);
+  bool allSensorsActive = (flameActive && gasActive && tempActive);
+
+  if (flameActive || allSensorsActive)
     return STATE_HIGH;
 
-  if (gasSensorValue >= GAS_THRESHOLD)
+  // Gas and temperature both active — elevated risk.
+  if (gasActive && tempActive)
+    return STATE_HIGH;
+
+  // Gas-only condition.
+  if (gasActive)
     return STATE_MEDIUM;
 
-  if (!isnan(temperature) && temperature >= TEMP_THRESHOLD)
+  // Temperature-only condition.
+  if (tempActive)
     return STATE_LOW;
 
   return STATE_NORMAL;
@@ -287,25 +332,34 @@ AlarmState computeAlarmState()
 
 void onStateChanged(AlarmState newState)
 {
+  AlarmState previousState = currentState;
   currentState = newState;
-  alertSentForState = (newState == STATE_NORMAL);
 
   unsigned long now = millis();
-  lastBuzzerToggleMs = now;
-  lastLowFlashMs = now;
-  lowFlashPhase = false;
 
-  buzzerOn = (newState == STATE_HIGH);
-  digitalWrite(BUZZER_PIN, buzzerOn ? HIGH : LOW);
-
-  // Start periodic beep immediately for LOW/MEDIUM states.
-  if (newState == STATE_LOW || newState == STATE_MEDIUM)
+  if (previousState == STATE_NORMAL && newState != STATE_NORMAL)
   {
-    lastBuzzerToggleMs = now - ALERT_BEEP_INTERVAL_MS;
+    queueAlertSms(newState);
   }
+
+  // Push sensor data to Blynk immediately on state change.
+  sendToBlynk();
+
+  if (previousState != STATE_NORMAL && newState == STATE_NORMAL)
+  {
+    buzzerState = previousState;
+    buzzerHoldActive = true;
+    buzzerHoldUntilMs = now + BUZZER_HOLD_MS;
+    primeBuzzerForState(buzzerState, now);
+    return;
+  }
+
+  buzzerHoldActive = false;
+  buzzerState = newState;
+  primeBuzzerForState(buzzerState, now);
 }
 
-void updatePeriodicBuzzer(unsigned long now)
+void updatePeriodicBuzzer(unsigned long now, unsigned long intervalMs)
 {
   if (buzzerOn)
   {
@@ -318,7 +372,7 @@ void updatePeriodicBuzzer(unsigned long now)
   }
   else
   {
-    if (now - lastBuzzerToggleMs >= ALERT_BEEP_INTERVAL_MS)
+    if (now - lastBuzzerToggleMs >= intervalMs)
     {
       buzzerOn = true;
       digitalWrite(BUZZER_PIN, HIGH);
@@ -331,102 +385,274 @@ void applyOutputs(AlarmState state)
 {
   unsigned long now = millis();
 
-  switch (state)
+  // Use buzzerState for LEDs so they match the buzzer during holdover.
+  AlarmState ledState = buzzerHoldActive ? buzzerState : state;
+
+  switch (ledState)
   {
   case STATE_HIGH:
     setLEDs(true, false, false);
-    digitalWrite(BUZZER_PIN, HIGH);
-    buzzerOn = true;
     break;
 
   case STATE_MEDIUM:
     setLEDs(false, true, false);
-    updatePeriodicBuzzer(now);
     break;
 
   case STATE_LOW:
-    updatePeriodicBuzzer(now);
-
-    if (now - lastLowFlashMs >= 500)
-    {
-      lowFlashPhase = !lowFlashPhase;
-      // alternate green and yellow
-      setLEDs(false, !lowFlashPhase, lowFlashPhase);
-      lastLowFlashMs = now;
-    }
+    setLEDs(false, true, true);
     break;
 
   case STATE_NORMAL:
   default:
     setLEDs(false, false, true);
-    digitalWrite(BUZZER_PIN, LOW);
-    buzzerOn = false;
     break;
   }
+
+  applyBuzzerForState(buzzerState, now);
 }
 
-bool initEspNow()
+void updateBuzzerHold(unsigned long now)
 {
-  if (esp_now_init() != ESP_OK)
+  if (!buzzerHoldActive)
+    return;
+
+  if ((long)(now - buzzerHoldUntilMs) >= 0)
   {
-    Serial.println("[ESP-NOW] Init failed.");
-    return false;
+    buzzerHoldActive = false;
+    buzzerState = currentState;
+    primeBuzzerForState(buzzerState, now);
   }
-
-  esp_now_register_send_cb(onEspNowSend);
-
-  esp_now_peer_info_t peer = {};
-  memcpy(peer.peer_addr, SMS_NODE_MAC, 6);
-  peer.channel = 0;
-  peer.encrypt = false;
-
-  if (!esp_now_is_peer_exist(SMS_NODE_MAC))
-  {
-    if (esp_now_add_peer(&peer) != ESP_OK)
-    {
-      Serial.println("[ESP-NOW] Add peer failed.");
-      return false;
-    }
-  }
-
-  Serial.println("[ESP-NOW] Ready.");
-  return true;
 }
 
-void onEspNowSend(const uint8_t *macAddr, esp_now_send_status_t status)
+void primeBuzzerForState(AlarmState state, unsigned long now)
 {
-  (void)macAddr;
-  Serial.print("[ESP-NOW] Delivery: ");
-  Serial.println(status == ESP_NOW_SEND_SUCCESS ? "success" : "failed");
-}
+  lastBuzzerToggleMs = now;
 
-void sendAlertSignal(AlarmState state)
-{
-  if (!espNowReady)
+  if (state == STATE_HIGH)
   {
-    Serial.println("[ESP-NOW] Not ready, alert not sent.");
+    buzzerOn = true;
+    digitalWrite(BUZZER_PIN, HIGH);
     return;
   }
 
-  AlertSignalPacket packet = {};
-  packet.packetType = 1;
-  packet.alarmState = (uint8_t)state;
-  packet.flameDetected = (uint8_t)flameDetected;
-  packet.gasDetected = (uint8_t)gasDetected;
-  packet.gasSensorValue = (uint16_t)gasSensorValue;
-  packet.temperature = isnan(temperature) ? -127.0f : temperature;
-  packet.humidity = isnan(humidity) ? -1.0f : humidity;
+  if (state == STATE_LOW || state == STATE_MEDIUM)
+  {
+    buzzerOn = false;
+    digitalWrite(BUZZER_PIN, LOW);
 
-  esp_err_t err = esp_now_send(SMS_NODE_MAC, (const uint8_t *)&packet, sizeof(packet));
-  if (err != ESP_OK)
-  {
-    Serial.print("[ESP-NOW] Send failed: ");
-    Serial.println((int)err);
+    // Start periodic beep immediately per-state interval.
+    if (state == STATE_MEDIUM)
+      lastBuzzerToggleMs = now - GAS_BEEP_INTERVAL_MS;
+    else
+      lastBuzzerToggleMs = now - TEMP_BEEP_INTERVAL_MS;
+    return;
   }
-  else
+
+  buzzerOn = false;
+  digitalWrite(BUZZER_PIN, LOW);
+}
+
+void applyBuzzerForState(AlarmState state, unsigned long now)
+{
+  if (state == STATE_HIGH)
   {
-    Serial.print("[ESP-NOW] Alert sent, state=");
-    Serial.println((int)state);
+    buzzerOn = true;
+    digitalWrite(BUZZER_PIN, HIGH);
+    return;
+  }
+
+  if (state == STATE_LOW || state == STATE_MEDIUM)
+  {
+    if (state == STATE_MEDIUM)
+      updatePeriodicBuzzer(now, GAS_BEEP_INTERVAL_MS);
+    else
+      updatePeriodicBuzzer(now, TEMP_BEEP_INTERVAL_MS);
+    return;
+  }
+
+  buzzerOn = false;
+  digitalWrite(BUZZER_PIN, LOW);
+}
+
+void initGpsUart()
+{
+  gpsSerial.begin(GPS_BAUD, SERIAL_8N1, GPS_RX_PIN, GPS_TX_PIN);
+  Serial.println("[GPS] UART ready.");
+}
+
+void updateGPS()
+{
+  while (gpsSerial.available() > 0)
+  {
+    gps.encode(gpsSerial.read());
+  }
+}
+
+bool waitForSim800(const char *expected, uint32_t timeoutMs, const char *altExpected)
+{
+  String response;
+  unsigned long start = millis();
+
+  while (millis() - start < timeoutMs)
+  {
+    while (sim800Serial.available() > 0)
+    {
+      char c = (char)sim800Serial.read();
+      response += c;
+
+      if (response.indexOf(expected) >= 0)
+        return true;
+      if (altExpected != nullptr && response.indexOf(altExpected) >= 0)
+        return true;
+      if (response.indexOf("ERROR") >= 0)
+        return false;
+    }
+    delay(10);
+  }
+
+  return false;
+}
+
+bool sendSim800Command(const char *command, const char *expected, uint32_t timeoutMs)
+{
+  while (sim800Serial.available() > 0)
+    sim800Serial.read();
+
+  sim800Serial.print(command);
+  sim800Serial.print("\r");
+  return waitForSim800(expected, timeoutMs, nullptr);
+}
+
+bool initSim800()
+{
+  sim800Serial.begin(SIM800_BAUD, SERIAL_8N1, SIM800_RX_PIN, SIM800_TX_PIN);
+  delay(500);
+
+  for (uint8_t i = 0; i < 5; i++)
+  {
+    if (sendSim800Command("AT", "OK", 2000))
+    {
+      sendSim800Command("ATE0", "OK", 1000);
+      if (sendSim800Command("AT+CMGF=1", "OK", 2000))
+      {
+        Serial.println("[SIM800] Ready.");
+        return true;
+      }
+    }
+    delay(500);
+  }
+
+  Serial.println("[SIM800] Init failed.");
+  return false;
+}
+
+const char *alarmStateLabel(AlarmState state)
+{
+  switch (state)
+  {
+  case STATE_LOW:
+    return "LOW";
+  case STATE_MEDIUM:
+    return "MEDIUM";
+  case STATE_HIGH:
+    return "HIGH";
+  case STATE_NORMAL:
+  default:
+    return "NORMAL";
+  }
+}
+
+String buildLocationText()
+{
+  if (gps.location.isValid() && gps.location.age() < 15000)
+  {
+    String lat = String(gps.location.lat(), 6);
+    String lng = String(gps.location.lng(), 6);
+    return "Location: https://maps.google.com/?q=" + lat + "," + lng;
+  }
+
+  return "Location: GPS fix unavailable";
+}
+
+bool sendSMS(const String &phone, const String &message)
+{
+  if (!sim800Ready)
+  {
+    sim800Ready = initSim800();
+    if (!sim800Ready)
+      return false;
+  }
+
+  if (!sendSim800Command("AT+CMGF=1", "OK", 2000))
+    return false;
+
+  while (sim800Serial.available() > 0)
+    sim800Serial.read();
+
+  sim800Serial.print("AT+CMGS=\"");
+  sim800Serial.print(phone);
+  sim800Serial.print("\"\r");
+
+  if (!waitForSim800(">", 4000, nullptr))
+    return false;
+
+  sim800Serial.print(message);
+  sim800Serial.write(26); // CTRL+Z
+
+  return waitForSim800("+CMGS:", 15000, "OK");
+}
+
+void queueAlertSms(AlarmState state)
+{
+  if (smsBusy)
+    return;
+
+  pendingAlertState = state;
+  smsBusy = true;
+  lastSmsMs = millis();
+  xSemaphoreGive(smsSemaphore);
+}
+
+void smsTask(void *param)
+{
+  (void)param;
+
+  for (;;)
+  {
+    xSemaphoreTake(smsSemaphore, portMAX_DELAY);
+
+    String message = "Fire Alert: ";
+    message += alarmStateLabel(pendingAlertState);
+    message += "\nFlame: ";
+    message += (flameDetected == 1) ? "YES" : "NO";
+    message += ", Gas: ";
+    message += (gasDetected == 1) ? "YES" : "NO";
+    message += ", MQ6: ";
+    message += String(gasSensorValue);
+
+    if (!isnan(temperature))
+    {
+      message += "\nTemp: ";
+      message += String(temperature, 1);
+      message += " C";
+    }
+
+    if (!isnan(humidity))
+    {
+      message += "\nHumidity: ";
+      message += String(humidity, 1);
+      message += " %";
+    }
+
+    message += "\n";
+    message += buildLocationText();
+
+    if (sendSMS(ALERT_PHONE_NUMBER, message))
+      Serial.println("[SIM800] Alert SMS sent.");
+    else
+      Serial.println("[SIM800] Alert SMS failed.");
+
+    smsBusy = false;
   }
 }
 
