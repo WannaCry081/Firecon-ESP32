@@ -15,6 +15,19 @@ out_file = os.path.join(project_dir, "include", "env.h")
 ARRAY_KEYS = {"ALERT_PHONE_NUMBERS", "ALERT_EMAIL_LIST"}
 
 
+def strip_wrapping_quotes(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def c_string_literal(value):
+    value = strip_wrapping_quotes(value)
+    value = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{value}"'
+
+
 def load_env(path):
     values = {}
     with open(path, "r") as f:
@@ -36,11 +49,12 @@ def generate_header(values):
     ]
     for key, val in values.items():
         if key in ARRAY_KEYS:
-            items = [item.strip() for item in val.split(",") if item.strip()]
-            arr = ", ".join(f'"{item}"' for item in items)
+            raw = strip_wrapping_quotes(val)
+            items = [item.strip() for item in raw.split(",") if item.strip()]
+            arr = ", ".join(c_string_literal(item) for item in items)
             lines.append(f"#define {key} {{ {arr} }}")
         else:
-            lines.append(f'#define {key} "{val}"')
+            lines.append(f"#define {key} {c_string_literal(val)}")
     lines += ["", "#endif", ""]
     return "\n".join(lines)
 
