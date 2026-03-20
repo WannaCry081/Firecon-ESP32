@@ -15,7 +15,11 @@
 
 const char *SSID_NAME = "YOUR_WIFI_NAME";
 const char *SSID_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char *ALERT_PHONE_NUMBER = "+639xxxxxxxxx";
+const char *ALERT_PHONE_NUMBERS[] = {
+    "+639xxxxxxxxx",
+    "+639yyyyyyyyy",
+};
+const size_t ALERT_PHONE_COUNT = sizeof(ALERT_PHONE_NUMBERS) / sizeof(ALERT_PHONE_NUMBERS[0]);
 
 const int GAS_ON_THRESHOLD = 500;
 const int GAS_OFF_THRESHOLD = 400;
@@ -647,10 +651,13 @@ void smsTask(void *param)
     message += "\n";
     message += buildLocationText();
 
-    if (sendSMS(ALERT_PHONE_NUMBER, message))
-      Serial.println("[SIM800] Alert SMS sent.");
-    else
-      Serial.println("[SIM800] Alert SMS failed.");
+    for (size_t i = 0; i < ALERT_PHONE_COUNT; i++)
+    {
+      if (sendSMS(ALERT_PHONE_NUMBERS[i], message))
+        Serial.printf("[SIM800] Alert SMS sent to %s.\n", ALERT_PHONE_NUMBERS[i]);
+      else
+        Serial.printf("[SIM800] Alert SMS failed for %s.\n", ALERT_PHONE_NUMBERS[i]);
+    }
 
     smsBusy = false;
   }
