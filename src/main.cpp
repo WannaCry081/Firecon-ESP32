@@ -5,6 +5,8 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <BlynkSimpleEsp32.h>
 #include <DHT.h>
 #include <TinyGPS++.h>
@@ -20,6 +22,15 @@ const char *ALERT_PHONE_NUMBERS[] = {
     "+639yyyyyyyyy",
 };
 const size_t ALERT_PHONE_COUNT = sizeof(ALERT_PHONE_NUMBERS) / sizeof(ALERT_PHONE_NUMBERS[0]);
+
+const char *RESEND_API_KEY = "re_xxxxxxxxx";
+const char *RESEND_URL = "https://api.resend.com/emails";
+const char *RESEND_FROM = "FireCon <onboarding@resend.dev>";
+const char *ALERT_EMAIL_ADDRESSES[] = {
+    "user1@example.com",
+    "user2@example.com",
+};
+const size_t ALERT_EMAIL_COUNT = sizeof(ALERT_EMAIL_ADDRESSES) / sizeof(ALERT_EMAIL_ADDRESSES[0]);
 
 const int GAS_ON_THRESHOLD = 500;
 const int GAS_OFF_THRESHOLD = 400;
@@ -140,6 +151,7 @@ void queueAlertSms(AlarmState state);
 void smsTask(void *param);
 void sendToBlynk();
 void setLEDs(bool red, bool yellow, bool green);
+bool sendAlertEmail(const String &subject, const String &body);
 
 void setup()
 {
@@ -659,8 +671,94 @@ void smsTask(void *param)
         Serial.printf("[SIM800] Alert SMS failed for %s.\n", ALERT_PHONE_NUMBERS[i]);
     }
 
+    // Send email alert via Resend.
+    String emailSubject = "Fire Alert: ";
+    emailSubject += alarmStateLabel(pendingAlertState);
+
+    String emailBody = "<p><strong>Fire Alert: ";
+    emailBody += alarmStateLabel(pendingAlertState);
+    emailBody += "</strong></p>";
+    emailBody += "<p>Flame: ";
+    emailBody += (flameDetected == 1) ? "YES" : "NO";
+    emailBody += " | Gas: ";
+    emailBody += (gasDetected == 1) ? "YES" : "NO";
+    emailBody += " | MQ6: ";
+    emailBody += String(gasSensorValue);
+    emailBody += "</p>";
+
+    if (!isnan(temperature))
+    {
+      emailBody += "<p>Temp: ";
+      emailBody += String(temperature, 1);
+      emailBody += " &deg;C</p>";
+    }
+
+    if (!isnan(humidity))
+    {
+      emailBody += "<p>Humidity: ";
+      emailBody += String(humidity, 1);
+      emailBody += " %</p>";
+    }
+
+    emailBody += "<p>";
+    emailBody += buildLocationText();
+    emailBody += "</p>";
+
+    if (sendAlertEmail(emailSubject, emailBody))
+      Serial.println("[RESEND] Alert email sent.");
+    else
+      Serial.println("[RESEND] Alert email failed.");
+
     smsBusy = false;
   }
+}
+
+bool sendAlertEmail(const String &subject, const String &body)
+{
+  if (WiFi.status() != WL_CONNECTED)
+    return false;
+
+  // Build the "to" JSON array from the email addresses array.
+  String toArray = "[";
+  for (size_t i = 0; i < ALERT_EMAIL_COUNT; i++)
+  {
+    if (i > 0)
+      toArray += ",";
+    toArray += "\"";
+    toArray += ALERT_EMAIL_ADDRESSES[i];
+    toArray += "\"";
+  }
+  toArray += "]";
+
+  String jsonBody = "{\"from\":\"";
+  jsonBody += RESEND_FROM;
+  jsonBody += "\",\"to\":";
+  jsonBody += toArray;
+  jsonBody += ",\"subject\":\"";
+  jsonBody += subject;
+  jsonBody += "\",\"html\":\"";
+  jsonBody += body;
+  jsonBody += "\"}";
+
+  WiFiClientSecure client;
+  client.setInsecure();
+
+  HTTPClient https;
+  if (!https.begin(client, RESEND_URL))
+  {
+    Serial.println("[RESEND] Connection failed.");
+    return false;
+  }
+
+  https.addHeader("Content-Type", "application/json");
+  https.addHeader("Authorization", String("Bearer ") + RESEND_API_KEY);
+
+  int httpCode = https.POST(jsonBody);
+  String response = https.getString();
+  https.end();
+
+  Serial.printf("[RESEND] HTTP %d: %s\n", httpCode, response.c_str());
+  return httpCode >= 200 && httpCode < 300;
 }
 
 void setLEDs(bool red, bool yellow, bool green)
