@@ -676,5 +676,5 @@ void sendToBlynk()
   Blynk.virtualWrite(VPIN_GAS_VALUE, gasSensorValue);
   Blynk.virtualWrite(VPIN_FLAME, flameDetected);
   Blynk.virtualWrite(VPIN_GAS, gasDetected);
-  Blynk.virtualWrite(VPIN_ALERT_LEVEL, (int)currentState);
+  Blynk.virtualWrite(VPIN_ALERT_LEVEL, alarmStateLabel(currentState));
 }
