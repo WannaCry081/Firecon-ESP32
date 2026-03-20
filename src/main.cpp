@@ -23,7 +23,7 @@ const char *ALERT_PHONE_NUMBERS[] = {
 };
 const size_t ALERT_PHONE_COUNT = sizeof(ALERT_PHONE_NUMBERS) / sizeof(ALERT_PHONE_NUMBERS[0]);
 
-const char *RESEND_API_KEY = "re_xxxxxxxxx";
+const char *RESEND_API_KEY = "YOUR_RESEND_API_KEY";
 const char *RESEND_URL = "https://api.resend.com/emails";
 const char *RESEND_FROM = "Sender <onboarding@resend.dev>";
 const char *ALERT_EMAIL_ADDRESSES[] = {
@@ -113,6 +113,12 @@ SemaphoreHandle_t smsSemaphore = nullptr;
 bool buzzerHoldActive = false;
 unsigned long buzzerHoldUntilMs = 0;
 
+double lastValidLat = 0.0;
+double lastValidLng = 0.0;
+bool gpsHasFix = false;
+unsigned long lastGpsDebugMs = 0;
+const unsigned long GPS_DEBUG_INTERVAL_MS = 10000;
+
 unsigned long lastDhtReadMs = 0;
 const unsigned long DHT_INTERVAL_MS = 3000;
 const uint8_t DHT_READ_RETRIES = 3;
@@ -185,7 +191,10 @@ void setup()
   int attempts = 0;
   while (WiFi.status() != WL_CONNECTED && attempts < 30)
   {
-    delay(500);
+    setLEDs(true, true, true);
+    delay(250);
+    setLEDs(false, false, false);
+    delay(250);
     attempts++;
   }
 
@@ -353,7 +362,7 @@ void onStateChanged(AlarmState newState)
 
   unsigned long now = millis();
 
-  if (previousState == STATE_NORMAL && newState != STATE_NORMAL)
+  if (newState != STATE_NORMAL)
   {
     queueAlertSms(newState);
   }
@@ -500,7 +509,37 @@ void updateGPS()
 {
   while (gpsSerial.available() > 0)
   {
-    gps.encode(gpsSerial.read());
+    char c = (char)gpsSerial.read();
+    gps.encode(c);
+
+    // Dump raw NMEA to Serial for first 30 seconds to diagnose wiring.
+    if (millis() < 30000)
+      Serial.print(c);
+  }
+
+  // Cache last known good coordinates whenever we have a valid fix.
+  if (gps.location.isValid() && gps.location.age() < 15000)
+  {
+    lastValidLat = gps.location.lat();
+    lastValidLng = gps.location.lng();
+    gpsHasFix = true;
+  }
+
+  // Periodic debug output.
+  unsigned long now = millis();
+  if (now - lastGpsDebugMs >= GPS_DEBUG_INTERVAL_MS)
+  {
+    lastGpsDebugMs = now;
+    Serial.printf("[GPS] chars=%lu sats=%d valid=%d age=%lums fix=%s",
+                  gps.charsProcessed(), gps.satellites.value(),
+                  gps.location.isValid(), gps.location.age(),
+                  gpsHasFix ? "YES" : "NO");
+    if (gpsHasFix)
+      Serial.printf(" lat=%.6f lng=%.6f", lastValidLat, lastValidLng);
+    Serial.println();
+
+    if (gps.charsProcessed() < 10)
+      Serial.println("[GPS] WARNING: No data received. Check wiring: GPS TX -> ESP32 GPIO13, or try swapping RX/TX wires.");
   }
 }
 
@@ -580,11 +619,19 @@ const char *alarmStateLabel(AlarmState state)
 
 String buildLocationText()
 {
+  // Use live fix if fresh enough, otherwise fall back to last known.
   if (gps.location.isValid() && gps.location.age() < 15000)
   {
     String lat = String(gps.location.lat(), 6);
     String lng = String(gps.location.lng(), 6);
     return "Location: https://maps.google.com/?q=" + lat + "," + lng;
+  }
+
+  if (gpsHasFix)
+  {
+    String lat = String(lastValidLat, 6);
+    String lng = String(lastValidLng, 6);
+    return "Last Known Location: https://maps.google.com/?q=" + lat + "," + lng;
   }
 
   return "Location: GPS fix unavailable";
@@ -618,6 +665,20 @@ bool sendSMS(const String &phone, const String &message)
   return waitForSim800("+CMGS:", 15000, "OK");
 }
 
+struct EmailTaskParams
+{
+  String subject;
+  String body;
+};
+
+void emailTask(void *param)
+{
+  EmailTaskParams *p = (EmailTaskParams *)param;
+  sendAlertEmail(p->subject, p->body);
+  delete p;
+  vTaskDelete(nullptr);
+}
+
 void queueAlertSms(AlarmState state)
 {
   if (smsBusy)
@@ -637,35 +698,134 @@ void smsTask(void *param)
   {
     xSemaphoreTake(smsSemaphore, portMAX_DELAY);
 
-    String message = "Fire Alert: ";
-    message += alarmStateLabel(pendingAlertState);
-    message += "\nFlame: ";
-    message += (flameDetected == 1) ? "YES" : "NO";
-    message += ", Gas: ";
-    message += (gasDetected == 1) ? "YES" : "NO";
-    message += ", MQ6: ";
-    message += String(gasSensorValue);
+    const char *level = alarmStateLabel(pendingAlertState);
+    String location = buildLocationText();
+
+    // --- State-specific content for BFP dispatch ---
+    String sms;
+    String emailSubject;
+    String emailBody;
+
+    if (pendingAlertState == STATE_HIGH)
+    {
+      // SMS - HIGH: Active fire, requesting dispatch
+      sms = "FIRECON DISPATCH - ALARM: HIGH\n";
+      sms += "Active fire or imminent fire threat detected.\n";
+      sms += "Flame: ";
+      sms += (flameDetected == 1) ? "DETECTED" : "Negative";
+      sms += " | Gas: ";
+      sms += (gasDetected == 1) ? "DETECTED" : "Negative";
+      sms += " (";
+      sms += String(gasSensorValue);
+      sms += ")";
+      if (!isnan(temperature))
+      {
+        sms += " | Temp: ";
+        sms += String(temperature, 1);
+        sms += "C";
+      }
+      sms += "\n";
+      sms += location;
+      sms += "\nRequesting immediate dispatch of fire suppression units.";
+
+      // Email - HIGH
+      emailSubject = "[FIRECON] DISPATCH REQUEST - Active Fire Detected";
+      emailBody = "FIRECON AUTOMATED DISPATCH REQUEST\n";
+      emailBody += "===================================\n\n";
+      emailBody += "ALARM LEVEL: HIGH\n";
+      emailBody += "INCIDENT TYPE: Active fire / Imminent fire threat\n\n";
+      emailBody += "The Firecon detection system has triggered a high-level alarm. On-site sensors have confirmed the presence of flames and/or a combination of hazardous gas concentrations and critically elevated temperatures consistent with an active or developing structural fire.\n\n";
+      emailBody += "Immediate response and dispatch of fire suppression units is requested.\n\n";
+    }
+    else if (pendingAlertState == STATE_MEDIUM)
+    {
+      // SMS - MEDIUM: Gas leak, pre-fire condition
+      sms = "FIRECON ALERT - ALARM: MEDIUM\n";
+      sms += "Combustible gas leak detected. Pre-fire condition.\n";
+      sms += "Gas: DETECTED (";
+      sms += String(gasSensorValue);
+      sms += ") | Flame: ";
+      sms += (flameDetected == 1) ? "DETECTED" : "Negative";
+      if (!isnan(temperature))
+      {
+        sms += " | Temp: ";
+        sms += String(temperature, 1);
+        sms += "C";
+      }
+      sms += "\n";
+      sms += location;
+      sms += "\nRisk of ignition or explosion. Standby or dispatch recommended.";
+
+      // Email - MEDIUM
+      emailSubject = "[FIRECON] PRE-FIRE ALERT - Gas Leak Detected";
+      emailBody = "FIRECON AUTOMATED ALERT\n";
+      emailBody += "========================\n\n";
+      emailBody += "ALARM LEVEL: MEDIUM\n";
+      emailBody += "INCIDENT TYPE: Combustible gas leak (Pre-fire condition)\n\n";
+      emailBody += "The Firecon detection system has identified elevated combustible gas concentrations at the monitored site. No open flames have been detected at this time, however the gas levels present a significant risk of ignition or explosion.\n\n";
+      emailBody += "This is classified as a pre-fire condition. Dispatch of a response unit for on-site assessment is recommended. If conditions escalate, a follow-up high-level dispatch request will be issued automatically.\n\n";
+    }
+    else
+    {
+      // SMS - LOW: Abnormal temperature, advisory
+      sms = "FIRECON ADVISORY - ALARM: LOW\n";
+      sms += "Abnormal temperature rise detected.\n";
+      sms += "Temp: ";
+      sms += !isnan(temperature) ? String(temperature, 1) + "C" : "N/A";
+      sms += " | Flame: ";
+      sms += (flameDetected == 1) ? "DETECTED" : "Negative";
+      sms += " | Gas: ";
+      sms += (gasDetected == 1) ? "DETECTED" : "Negative";
+      sms += "\n";
+      sms += location;
+      sms += "\nPossible early-stage fire or equipment overheat. Monitoring in progress.";
+
+      // Email - LOW
+      emailSubject = "[FIRECON] ADVISORY - Abnormal Temperature Detected";
+      emailBody = "FIRECON AUTOMATED ADVISORY\n";
+      emailBody += "===========================\n\n";
+      emailBody += "ALARM LEVEL: LOW\n";
+      emailBody += "INCIDENT TYPE: Abnormal temperature rise (Early warning)\n\n";
+      emailBody += "The Firecon detection system has recorded abnormally high temperatures at the monitored site. No flames or gas leaks have been detected at this time. The elevated temperature may indicate early-stage fire development, electrical overheating, or other thermal hazards.\n\n";
+      emailBody += "This advisory is for situational awareness. No immediate dispatch is required unless conditions escalate. The system will continue to monitor and will automatically issue a higher-level alert if the situation worsens.\n\n";
+    }
+
+    // --- Email: append sensor data and footer ---
+    emailBody += "SENSOR DATA:\n";
+    emailBody += "  Flame Sensor:  ";
+    emailBody += (flameDetected == 1) ? "DETECTED" : "Negative";
+    emailBody += "\n  Gas Sensor:    ";
+    emailBody += (gasDetected == 1) ? "DETECTED" : "Negative";
+    emailBody += " (Raw: ";
+    emailBody += String(gasSensorValue);
+    emailBody += ")\n";
 
     if (!isnan(temperature))
     {
-      message += "\nTemp: ";
-      message += String(temperature, 1);
-      message += " C";
+      emailBody += "  Temperature:   ";
+      emailBody += String(temperature, 1);
+      emailBody += " C\n";
     }
 
     if (!isnan(humidity))
     {
-      message += "\nHumidity: ";
-      message += String(humidity, 1);
-      message += " %";
+      emailBody += "  Humidity:      ";
+      emailBody += String(humidity, 1);
+      emailBody += " %\n";
     }
 
-    message += "\n";
-    message += buildLocationText();
+    emailBody += "\n";
+    emailBody += location;
+    emailBody += "\n\nThis is an automated alert generated by the Firecon Fire Detection System. Alerts will repeat at regular intervals while the alarm condition persists.\n";
+    emailBody += "\n-- Firecon Fire Detection System (Automated)";
+
+    // Launch email alert in parallel on a separate task.
+    EmailTaskParams *emailParams = new EmailTaskParams{emailSubject, emailBody};
+    xTaskCreatePinnedToCore(emailTask, "emailTask", 8192, emailParams, 1, nullptr, 1);
 
     for (size_t i = 0; i < ALERT_PHONE_COUNT; i++)
     {
-      if (sendSMS(ALERT_PHONE_NUMBERS[i], message))
+      if (sendSMS(ALERT_PHONE_NUMBERS[i], sms))
         Serial.printf("[SIM800] Alert SMS sent to %s.\n", ALERT_PHONE_NUMBERS[i]);
       else
         Serial.printf("[SIM800] Alert SMS failed for %s.\n", ALERT_PHONE_NUMBERS[i]);
@@ -680,6 +840,62 @@ void setLEDs(bool red, bool yellow, bool green)
   digitalWrite(LED_RED, red ? HIGH : LOW);
   digitalWrite(LED_YELLOW, yellow ? HIGH : LOW);
   digitalWrite(LED_GREEN, green ? HIGH : LOW);
+}
+
+bool sendAlertEmail(const String &subject, const String &body)
+{
+  if (WiFi.status() != WL_CONNECTED)
+    return false;
+
+  WiFiClientSecure client;
+  client.setInsecure(); // skip certificate verification
+
+  HTTPClient http;
+  if (!http.begin(client, RESEND_URL))
+    return false;
+
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("Authorization", String("Bearer ") + RESEND_API_KEY);
+
+  // Build the "to" array.
+  String toArray = "[";
+  for (size_t i = 0; i < ALERT_EMAIL_COUNT; i++)
+  {
+    if (i > 0)
+      toArray += ",";
+    toArray += "\"";
+    toArray += ALERT_EMAIL_ADDRESSES[i];
+    toArray += "\"";
+  }
+  toArray += "]";
+
+  // Escape body for JSON (replace newlines and quotes).
+  String escapedBody = body;
+  escapedBody.replace("\\", "\\\\");
+  escapedBody.replace("\"", "\\\"");
+  escapedBody.replace("\n", "\\n");
+
+  String payload = "{\"from\":\"";
+  payload += RESEND_FROM;
+  payload += "\",\"to\":";
+  payload += toArray;
+  payload += ",\"subject\":\"";
+  payload += subject;
+  payload += "\",\"text\":\"";
+  payload += escapedBody;
+  payload += "\"}";
+
+  int httpCode = http.POST(payload);
+  http.end();
+
+  if (httpCode == 200 || httpCode == 202)
+  {
+    Serial.println("[EMAIL] Alert email sent.");
+    return true;
+  }
+
+  Serial.printf("[EMAIL] Failed, HTTP %d\n", httpCode);
+  return false;
 }
 
 void sendToBlynk()
