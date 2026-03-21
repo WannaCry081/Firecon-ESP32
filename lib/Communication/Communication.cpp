@@ -56,6 +56,11 @@ void CommunicationManager::connectWiFi(void (*blynkCallback)())
   }
 }
 
+bool CommunicationManager::isConnected() const
+{
+  return WiFi.status() == WL_CONNECTED;
+}
+
 void CommunicationManager::runBlynk()
 {
   if (WiFi.status() == WL_CONNECTED)

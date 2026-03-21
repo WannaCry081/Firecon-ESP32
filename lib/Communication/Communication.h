@@ -20,6 +20,7 @@ public:
   bool sendSMS(const String &phone, const String &message);
   bool sendAlertEmail(const String &subject, const String &body);
   bool isBusy() const { return _smsBusy; }
+  bool isConnected() const;
   unsigned long lastSmsMs() const { return _lastSmsMs; }
 
 private:
