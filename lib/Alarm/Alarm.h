@@ -13,7 +13,7 @@ public:
   AlarmState computeState(int flame, int gas, int temp);
   void handleStateChange(AlarmState newState);
   void updateBuzzerHold(unsigned long now);
-  void applyOutputs(unsigned long now);
+  void applyOutputs(unsigned long now, bool wifiConnected);
   static const char *stateLabel(AlarmState state);
 
 private:

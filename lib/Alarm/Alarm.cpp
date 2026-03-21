@@ -60,7 +60,7 @@ void AlarmManager::updateBuzzerHold(unsigned long now)
   }
 }
 
-void AlarmManager::applyOutputs(unsigned long now)
+void AlarmManager::applyOutputs(unsigned long now, bool wifiConnected)
 {
   AlarmState ledState = _buzzerHoldActive ? _buzzerState : currentState;
 
@@ -77,7 +77,8 @@ void AlarmManager::applyOutputs(unsigned long now)
     break;
   case STATE_NORMAL:
   default:
-    _setLEDs(false, false, true);
+    // Yellow + green when offline; green only when connected.
+    _setLEDs(false, !wifiConnected, true);
     break;
   }
 
