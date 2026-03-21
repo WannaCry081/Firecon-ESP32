@@ -25,14 +25,15 @@ void setup()
   communication.begin(&sensors);
   communication.connectWiFi(blynkTimerCallback);
 
-  // Startup sequence: all LEDs + buzzer for 1.5s, then green only.
+  // Startup sequence: all LEDs + buzzer for 1.5s, then settle into
+  // connection-state indicator (yellow+green = offline, green = connected).
   digitalWrite(LED_RED, HIGH);
   digitalWrite(LED_YELLOW, HIGH);
   digitalWrite(LED_GREEN, HIGH);
   digitalWrite(BUZZER_PIN, HIGH);
   delay(1500);
   digitalWrite(LED_RED, LOW);
-  digitalWrite(LED_YELLOW, LOW);
+  digitalWrite(LED_YELLOW, communication.isConnected() ? LOW : HIGH);
   digitalWrite(BUZZER_PIN, LOW);
 }
 
@@ -65,7 +66,7 @@ void loop()
   }
 
   alarmMgr.updateBuzzerHold(millis());
-  alarmMgr.applyOutputs(millis());
+  alarmMgr.applyOutputs(millis(), communication.isConnected());
 
   delay(10);
 }
