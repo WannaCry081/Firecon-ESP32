@@ -106,7 +106,7 @@ void SensorManager::updateGPS()
     char c = (char)_gpsSerial.read();
     _gps.encode(c);
 
-    if (millis() < 30000)
+    if (millis() < 120000)
       Serial.print(c);
   }
 
