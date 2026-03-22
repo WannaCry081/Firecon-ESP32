@@ -111,6 +111,16 @@ bool CommunicationManager::_initSim800()
       _sendSim800Command("ATE0", "OK", 1000);
       if (_sendSim800Command("AT+CMGF=1", "OK", 2000))
       {
+        // Check network registration: stat 1 = home, 5 = roaming
+        _sim800Serial.print("AT+CREG?\r\n");
+        String creg;
+        unsigned long t = millis();
+        while (millis() - t < 2000)
+          while (_sim800Serial.available())
+            creg += (char)_sim800Serial.read();
+        bool registered = creg.indexOf(",1") >= 0 || creg.indexOf(",5") >= 0;
+        Serial.printf("[SIM800] Network: %s\n", registered ? "registered" : "NOT registered — check SIM/signal");
+
         Serial.println("[SIM800] Ready.");
         return true;
       }
@@ -153,7 +163,7 @@ bool CommunicationManager::_sendSim800Command(const char *command, const char *e
     _sim800Serial.read();
 
   _sim800Serial.print(command);
-  _sim800Serial.print("\r");
+  _sim800Serial.print("\r\n");
   return _waitForSim800(expected, timeoutMs, nullptr);
 }
 
@@ -163,26 +173,41 @@ bool CommunicationManager::sendSMS(const String &phone, const String &message)
   {
     sim800Ready = _initSim800();
     if (!sim800Ready)
+    {
+      Serial.println("[SIM800] sendSMS: module not ready.");
       return false;
+    }
   }
 
   if (!_sendSim800Command("AT+CMGF=1", "OK", 2000))
+  {
+    Serial.println("[SIM800] sendSMS: AT+CMGF=1 failed.");
     return false;
+  }
 
   while (_sim800Serial.available() > 0)
     _sim800Serial.read();
 
+  Serial.printf("[SIM800] Sending to %s...\n", phone.c_str());
+
   _sim800Serial.print("AT+CMGS=\"");
   _sim800Serial.print(phone);
-  _sim800Serial.print("\"\r");
+  _sim800Serial.print("\"\r\n");
 
-  if (!_waitForSim800(">", 4000, nullptr))
+  if (!_waitForSim800(">", 5000, nullptr))
+  {
+    Serial.println("[SIM800] sendSMS: no '>' prompt — check network registration.");
     return false;
+  }
 
   _sim800Serial.print(message);
+  delay(200);              // let message bytes flush before CTRL+Z
   _sim800Serial.write(26); // CTRL+Z
 
-  return _waitForSim800("+CMGS:", 15000, "OK");
+  bool ok = _waitForSim800("+CMGS:", 15000, "OK");
+  if (!ok)
+    Serial.println("[SIM800] sendSMS: no +CMGS confirmation — send timed out.");
+  return ok;
 }
 
 // --- Email via Resend ---
@@ -277,6 +302,9 @@ void CommunicationManager::_smsTaskLoop()
     int gasVal = _alertSensors ? _alertSensors->gasSensorValue : 0;
     float temp = _alertSensors ? _alertSensors->temperature : NAN;
     float hum = _alertSensors ? _alertSensors->humidity : NAN;
+    bool gpsHasFix = _alertSensors ? _alertSensors->gpsHasFix : false;
+    double lat = _alertSensors ? _alertSensors->lastValidLat : 0.0;
+    double lng = _alertSensors ? _alertSensors->lastValidLng : 0.0;
 
     String sms;
     String emailSubject;
@@ -286,6 +314,9 @@ void CommunicationManager::_smsTaskLoop()
     String flameStr = (flame == 1) ? "DETECTED" : "Negative";
     String gasStr = (gas == 1) ? "DETECTED" : "Negative";
     String tempStr = !isnan(temp) ? String(temp, 1) + "C" : "N/A";
+    String latStr = gpsHasFix ? String(lat, 6) : "N/A";
+    String lngStr = gpsHasFix ? String(lng, 6) : "N/A";
+    String coordLine = "Lat: " + latStr + " | Lng: " + lngStr;
 
     if (_pendingAlertState == STATE_HIGH)
     {
@@ -293,7 +324,7 @@ void CommunicationManager::_smsTaskLoop()
       sms += "Flame: " + flameStr + " | Gas: " + gasStr + " (" + String(gasVal) + ")";
       if (!isnan(temp))
         sms += " | Temp: " + tempStr;
-      sms += "\n" + location + SMS_HIGH_FOOTER;
+      sms += "\n" + coordLine + "\n" + location + SMS_HIGH_FOOTER;
 
       emailSubject = EMAIL_HIGH_SUBJECT;
       emailBody = EMAIL_HIGH_BODY;
@@ -304,7 +335,7 @@ void CommunicationManager::_smsTaskLoop()
       sms += "Gas: DETECTED (" + String(gasVal) + ") | Flame: " + flameStr;
       if (!isnan(temp))
         sms += " | Temp: " + tempStr;
-      sms += "\n" + location + SMS_MEDIUM_FOOTER;
+      sms += "\n" + coordLine + "\n" + location + SMS_MEDIUM_FOOTER;
 
       emailSubject = EMAIL_MEDIUM_SUBJECT;
       emailBody = EMAIL_MEDIUM_BODY;
@@ -313,7 +344,7 @@ void CommunicationManager::_smsTaskLoop()
     {
       sms = SMS_LOW_HEADER;
       sms += "Temp: " + tempStr + " | Flame: " + flameStr + " | Gas: " + gasStr;
-      sms += "\n" + location + SMS_LOW_FOOTER;
+      sms += "\n" + coordLine + "\n" + location + SMS_LOW_FOOTER;
 
       emailSubject = EMAIL_LOW_SUBJECT;
       emailBody = EMAIL_LOW_BODY;
@@ -327,6 +358,8 @@ void CommunicationManager::_smsTaskLoop()
       emailBody += "  Temperature:   " + String(temp, 1) + " C\n";
     if (!isnan(hum))
       emailBody += "  Humidity:      " + String(hum, 1) + " %\n";
+    emailBody += "  Latitude:      " + latStr + "\n";
+    emailBody += "  Longitude:     " + lngStr + "\n";
     emailBody += "\n" + location + EMAIL_FOOTER;
 
     // Launch email on separate core
