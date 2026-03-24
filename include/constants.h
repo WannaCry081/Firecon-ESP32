@@ -41,6 +41,10 @@ const int BLYNK_CONNECT_TIMEOUT_MS = 5000;
 #define VPIN_FLAME V3
 #define VPIN_GAS V4
 #define VPIN_ALERT_LEVEL V5
+#define VPIN_GSM V6
+#define VPIN_GPS V7
+#define VPIN_LATITUDE V8
+#define VPIN_LONGITUDE V9
 
 /*
  * Resend API
