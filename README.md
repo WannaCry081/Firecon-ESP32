@@ -4,26 +4,6 @@
 
 Firecon continuously monitors a premises for fire-related hazards — open flames, combustible gas leaks, and abnormal temperature rises — and responds with graded alarms delivered through visual indicators, audible alerts, SMS, email, and a live IoT dashboard. GPS coordinates are included in every remote alert for fast incident response.
 
----
-
-## Table of Contents
-
-- [Features](#features)
-- [System Overview](#system-overview)
-- [Hardware](#hardware)
-- [Alarm States](#alarm-states)
-- [Architecture](#architecture)
-- [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
-  - [Prerequisites](#prerequisites)
-  - [Credentials Setup](#credentials-setup)
-  - [Building & Flashing](#building--flashing)
-- [Configuration Reference](#configuration-reference)
-- [Dependencies](#dependencies)
-- [Reference](#reference)
-
----
-
 ## Features
 
 | Feature                          | Description                                                                                                                |
@@ -36,8 +16,6 @@ Firecon continuously monitors a premises for fire-related hazards — open flame
 | **Async alert dispatch**         | SMS and email run on dedicated FreeRTOS tasks so sensor monitoring is never blocked                                        |
 | **Graceful degradation**         | System operates offline, auto-reinitializes failed sensors, and falls back gracefully when GPS has no fix                  |
 | **Secure credential management** | Secrets live in `.env` and are compiled into a generated header — never committed to version control                       |
-
----
 
 ## System Overview
 
@@ -68,8 +46,6 @@ flowchart TD
     O --> F
 ```
 
----
-
 ## Hardware
 
 ### Components
@@ -90,8 +66,6 @@ flowchart TD
 
 ![ESP32 Pin Diagram](./public/espe32-pins.png)
 
----
-
 ## Alarm States
 
 The system evaluates sensor inputs on every loop cycle and assigns one of four states. Thresholds are hysteretic to prevent state chatter.
@@ -107,8 +81,6 @@ The system evaluates sensor inputs on every loop cycle and assigns one of four s
 **Hysteresis thresholds:** gas clears below 400 ADC · temperature clears below 55 °C
 
 **Buzzer hold:** when an alarm clears, the buzzer continues its last pattern for 10 seconds before silencing — preventing abrupt silence that could mask a transitional hazard.
-
----
 
 ## Architecture
 
@@ -250,8 +222,6 @@ All tuneable parameters are in two header files — no changes needed in source 
 | Alert messages     | SMS and email body templates for each alarm level                                  |
 | Blynk virtual pins | V0–V5 mapped to sensor values and alarm state                                      |
 
----
-
 ## Dependencies
 
 Managed automatically by PlatformIO via `platformio.ini`.
@@ -264,8 +234,6 @@ Managed automatically by PlatformIO via `platformio.ini`.
 | [TinyGPSPlus](https://github.com/mikalhart/TinyGPSPlus)                | 1.1.0   | NMEA GPS stream parsing            |
 
 ESP32 built-in libraries used: `WiFi` · `WiFiClientSecure` · `HTTPClient` · FreeRTOS
-
----
 
 ## Reference
 
