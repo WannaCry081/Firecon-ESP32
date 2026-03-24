@@ -234,7 +234,3 @@ Managed automatically by PlatformIO via `platformio.ini`.
 | [TinyGPSPlus](https://github.com/mikalhart/TinyGPSPlus)                | 1.1.0   | NMEA GPS stream parsing            |
 
 ESP32 built-in libraries used: `WiFi` · `WiFiClientSecure` · `HTTPClient` · FreeRTOS
-
-## Reference
-
-![ESP32 Pin Diagram](./public/espe32-pins.png)
