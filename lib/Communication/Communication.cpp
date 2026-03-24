@@ -84,6 +84,11 @@ void CommunicationManager::sendToBlynk(SensorManager &sensors, AlarmManager &ala
   Blynk.virtualWrite(VPIN_FLAME, sensors.flameDetected);
   Blynk.virtualWrite(VPIN_GAS, sensors.gasDetected);
   Blynk.virtualWrite(VPIN_ALERT_LEVEL, AlarmManager::stateLabel(alarm.currentState));
+
+  Blynk.virtualWrite(VPIN_GSM, sim800Ready ? 1 : 0);
+  Blynk.virtualWrite(VPIN_GPS, sensors.gpsHasFix ? 1 : 0);
+  Blynk.virtualWrite(VPIN_LATITUDE, sensors.gpsHasFix ? String(sensors.lastValidLat, 6) : "N/A");
+  Blynk.virtualWrite(VPIN_LONGITUDE, sensors.gpsHasFix ? String(sensors.lastValidLng, 6) : "N/A");
 }
 
 void CommunicationManager::queueAlert(AlarmState state)
