@@ -112,9 +112,12 @@ void SensorManager::updateGPS()
 
   if (_gps.location.isValid() && _gps.location.age() < 15000)
   {
+    taskENTER_CRITICAL(&_dataMux);
     lastValidLat = _gps.location.lat();
     lastValidLng = _gps.location.lng();
     gpsHasFix = true;
+    _lastFixMs = millis();
+    taskEXIT_CRITICAL(&_dataMux);
   }
 
   unsigned long now = millis();
@@ -136,19 +139,50 @@ void SensorManager::updateGPS()
 
 String SensorManager::buildLocationText()
 {
-  if (_gps.location.isValid() && _gps.location.age() < 15000)
+  taskENTER_CRITICAL(&_dataMux);
+  bool hasFix        = gpsHasFix;
+  double lat         = lastValidLat;
+  double lng         = lastValidLng;
+  unsigned long fixMs = _lastFixMs;
+  taskEXIT_CRITICAL(&_dataMux);
+
+  if (!hasFix)
+    return "Location: GPS fix unavailable";
+
+  String coords = String(lat, 6) + "," + String(lng, 6);
+  bool isFresh  = (millis() - fixMs < 15000);
+  if (isFresh)
+    return "Location: https://maps.google.com/?q=" + coords;
+  return "Last Known Location: https://maps.google.com/?q=" + coords;
+}
+
+SensorManager::Snapshot SensorManager::getSnapshot()
+{
+  Snapshot s;
+  taskENTER_CRITICAL(&_dataMux);
+  s.flameDetected  = flameDetected;
+  s.gasDetected    = gasDetected;
+  s.gasSensorValue = gasSensorValue;
+  s.temperature    = temperature;
+  s.humidity       = humidity;
+  s.gpsHasFix      = gpsHasFix;
+  s.lastValidLat   = lastValidLat;
+  s.lastValidLng   = lastValidLng;
+  unsigned long fixMs = _lastFixMs;
+  taskEXIT_CRITICAL(&_dataMux);
+
+  if (!s.gpsHasFix)
   {
-    String lat = String(_gps.location.lat(), 6);
-    String lng = String(_gps.location.lng(), 6);
-    return "Location: https://maps.google.com/?q=" + lat + "," + lng;
+    s.locationText = "Location: GPS fix unavailable";
+  }
+  else
+  {
+    String coords  = String(s.lastValidLat, 6) + "," + String(s.lastValidLng, 6);
+    bool isFresh   = (millis() - fixMs < 15000);
+    s.locationText = isFresh
+      ? "Location: https://maps.google.com/?q=" + coords
+      : "Last Known Location: https://maps.google.com/?q=" + coords;
   }
 
-  if (gpsHasFix)
-  {
-    String lat = String(lastValidLat, 6);
-    String lng = String(lastValidLng, 6);
-    return "Last Known Location: https://maps.google.com/?q=" + lat + "," + lng;
-  }
-
-  return "Location: GPS fix unavailable";
+  return s;
 }

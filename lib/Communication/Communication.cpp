@@ -300,16 +300,21 @@ void CommunicationManager::_smsTaskLoop()
   {
     xSemaphoreTake(_smsSemaphore, portMAX_DELAY);
 
-    String location = _alertSensors ? _alertSensors->buildLocationText() : "Location: unavailable";
-
-    int flame = _alertSensors ? _alertSensors->flameDetected : 0;
-    int gas = _alertSensors ? _alertSensors->gasDetected : 0;
-    int gasVal = _alertSensors ? _alertSensors->gasSensorValue : 0;
-    float temp = _alertSensors ? _alertSensors->temperature : NAN;
-    float hum = _alertSensors ? _alertSensors->humidity : NAN;
-    bool gpsHasFix = _alertSensors ? _alertSensors->gpsHasFix : false;
-    double lat = _alertSensors ? _alertSensors->lastValidLat : 0.0;
-    double lng = _alertSensors ? _alertSensors->lastValidLng : 0.0;
+    SensorManager::Snapshot snap;
+    String location = "Location: unavailable";
+    if (_alertSensors)
+    {
+      snap = _alertSensors->getSnapshot();
+      location = snap.locationText;
+    }
+    int flame      = snap.flameDetected;
+    int gas        = snap.gasDetected;
+    int gasVal     = snap.gasSensorValue;
+    float temp     = snap.temperature;
+    float hum      = snap.humidity;
+    bool gpsHasFix = snap.gpsHasFix;
+    double lat     = snap.lastValidLat;
+    double lng     = snap.lastValidLng;
 
     String sms;
     String emailSubject;
