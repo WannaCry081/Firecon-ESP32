@@ -56,16 +56,16 @@ const char RESEND_URL[] = "https://api.resend.com/emails";
  */
 
 // HIGH
-const char SMS_HIGH_HEADER[] = "FIRECON DISPATCH - ALARM: HIGH\nActive fire or imminent fire threat detected.\n";
-const char SMS_HIGH_FOOTER[] = "\nRequesting immediate dispatch of fire suppression units.";
+const char SMS_HIGH_HEADER[] = "FIRECON DISPATCH - ALARM: HIGH\nActive fire or imminent fire threat detected.\n\n";
+const char SMS_HIGH_FOOTER[] = "\n\nRequesting immediate dispatch of fire suppression units.";
 
 // MEDIUM
-const char SMS_MEDIUM_HEADER[] = "FIRECON ALERT - ALARM: MEDIUM\nCombustible gas leak detected. Pre-fire condition.\n";
-const char SMS_MEDIUM_FOOTER[] = "\nRisk of ignition or explosion. Standby or dispatch recommended.";
+const char SMS_MEDIUM_HEADER[] = "FIRECON ALERT - ALARM: MEDIUM\nCombustible gas leak detected. Pre-fire condition.\n\n";
+const char SMS_MEDIUM_FOOTER[] = "\n\nRisk of ignition or explosion. Standby or dispatch recommended.";
 
 // LOW
-const char SMS_LOW_HEADER[] = "FIRECON ADVISORY - ALARM: LOW\nAbnormal temperature rise detected.\n";
-const char SMS_LOW_FOOTER[] = "\nPossible early-stage fire or equipment overheat. Monitoring in progress.";
+const char SMS_LOW_HEADER[] = "FIRECON ADVISORY - ALARM: LOW\nAbnormal temperature rise detected.\n\n";
+const char SMS_LOW_FOOTER[] = "\n\nPossible early-stage fire or equipment overheat. Monitoring in progress.";
 
 /*
  * Alert messages — Email

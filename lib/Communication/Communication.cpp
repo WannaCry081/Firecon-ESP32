@@ -320,56 +320,68 @@ void CommunicationManager::_smsTaskLoop()
     String emailSubject;
     String emailBody;
 
-    // Build sensor data line shared by all SMS levels.
+    // Sensor value strings shared by all notification levels.
     String flameStr = (flame == 1) ? "DETECTED" : "Negative";
-    String gasStr = (gas == 1) ? "DETECTED" : "Negative";
-    String tempStr = !isnan(temp) ? String(temp, 1) + "C" : "N/A";
-    String latStr = gpsHasFix ? String(lat, 6) : "N/A";
-    String lngStr = gpsHasFix ? String(lng, 6) : "N/A";
-    String coordLine = "Lat: " + latStr + " | Lng: " + lngStr;
+    String gasStr   = (gas == 1)   ? "DETECTED" : "Negative";
+    String tempStr  = !isnan(temp) ? String(temp, 1) + "C" : "N/A";
+    String latStr   = gpsHasFix    ? String(lat, 6)  : "N/A";
+    String lngStr   = gpsHasFix    ? String(lng, 6)  : "N/A";
 
     if (_pendingAlertState == STATE_HIGH)
     {
       sms = SMS_HIGH_HEADER;
-      sms += "Flame: " + flameStr + " | Gas: " + gasStr + " (" + String(gasVal) + ")";
+      sms += "- Flame Sensor: " + flameStr + "\n";
+      sms += "- Gas Sensor: " + gasStr + " (" + String(gasVal) + ")\n";
       if (!isnan(temp))
-        sms += " | Temp: " + tempStr;
-      sms += "\n" + coordLine + "\n" + location + SMS_HIGH_FOOTER;
+        sms += "- Temperature: " + tempStr + "\n";
+      sms += "- Latitude: " + latStr + "\n";
+      sms += "- Longitude: " + lngStr + "\n";
+      sms += "- " + location;
+      sms += SMS_HIGH_FOOTER;
 
       emailSubject = EMAIL_HIGH_SUBJECT;
-      emailBody = EMAIL_HIGH_BODY;
+      emailBody    = EMAIL_HIGH_BODY;
     }
     else if (_pendingAlertState == STATE_MEDIUM)
     {
       sms = SMS_MEDIUM_HEADER;
-      sms += "Gas: DETECTED (" + String(gasVal) + ") | Flame: " + flameStr;
+      sms += "- Gas Sensor: DETECTED (" + String(gasVal) + ")\n";
+      sms += "- Flame Sensor: " + flameStr + "\n";
       if (!isnan(temp))
-        sms += " | Temp: " + tempStr;
-      sms += "\n" + coordLine + "\n" + location + SMS_MEDIUM_FOOTER;
+        sms += "- Temperature: " + tempStr + "\n";
+      sms += "- Latitude: " + latStr + "\n";
+      sms += "- Longitude: " + lngStr + "\n";
+      sms += "- " + location;
+      sms += SMS_MEDIUM_FOOTER;
 
       emailSubject = EMAIL_MEDIUM_SUBJECT;
-      emailBody = EMAIL_MEDIUM_BODY;
+      emailBody    = EMAIL_MEDIUM_BODY;
     }
     else
     {
       sms = SMS_LOW_HEADER;
-      sms += "Temp: " + tempStr + " | Flame: " + flameStr + " | Gas: " + gasStr;
-      sms += "\n" + coordLine + "\n" + location + SMS_LOW_FOOTER;
+      sms += "- Temperature: " + tempStr + "\n";
+      sms += "- Flame Sensor: " + flameStr + "\n";
+      sms += "- Gas Sensor: " + gasStr + "\n";
+      sms += "- Latitude: " + latStr + "\n";
+      sms += "- Longitude: " + lngStr + "\n";
+      sms += "- " + location;
+      sms += SMS_LOW_FOOTER;
 
       emailSubject = EMAIL_LOW_SUBJECT;
-      emailBody = EMAIL_LOW_BODY;
+      emailBody    = EMAIL_LOW_BODY;
     }
 
     // Append sensor data to email
     emailBody += "SENSOR DATA:\n";
-    emailBody += "  Flame Sensor:  " + flameStr + "\n";
-    emailBody += "  Gas Sensor:    " + gasStr + " (Raw: " + String(gasVal) + ")\n";
+    emailBody += "- Flame Sensor Reading: " + flameStr + "\n";
+    emailBody += "- Gas Sensor Reading: " + gasStr + " (Raw: " + String(gasVal) + ")\n";
     if (!isnan(temp))
-      emailBody += "  Temperature:   " + String(temp, 1) + " C\n";
+      emailBody += "- Temperature: " + String(temp, 1) + " C\n";
     if (!isnan(hum))
-      emailBody += "  Humidity:      " + String(hum, 1) + " %\n";
-    emailBody += "  Latitude:      " + latStr + "\n";
-    emailBody += "  Longitude:     " + lngStr + "\n";
+      emailBody += "- Humidity: " + String(hum, 1) + " %\n";
+    emailBody += "- Latitude: " + latStr + "\n";
+    emailBody += "- Longitude: " + lngStr + "\n";
     emailBody += "\n" + location + EMAIL_FOOTER;
 
     // Launch email on separate core
